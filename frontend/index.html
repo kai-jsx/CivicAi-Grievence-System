@@ -280,7 +280,7 @@
                                                 <div class="step-bullet"><i class="fa-solid fa-check"></i></div>
                                                 <div class="step-text">
                                                     <strong>Priority Scored</strong>
-                                                    <span>Urgency verified at 82/100</span>
+                                                    <span id="success-timeline-urgency">Urgency verified</span>
                                                 </div>
                                             </div>
                                             <div class="timeline-step active">
@@ -288,7 +288,7 @@
                                                 </div>
                                                 <div class="step-text">
                                                     <strong>Auto-Routed</strong>
-                                                    <span>Ticket assigned, team dispatching</span>
+                                                    <span id="success-timeline-routing">Assigned to department queue</span>
                                                 </div>
                                             </div>
                                         </div>
@@ -414,7 +414,9 @@
                             <button class="btn-filter" data-filter="critical">Critical</button>
                             <button class="btn-filter" data-filter="public-works">Public Works</button>
                             <button class="btn-filter" data-filter="sanitation">Sanitation</button>
+                            <button class="btn-filter" data-filter="water-supply">Water Supply</button>
                             <button class="btn-filter" data-filter="electricity">Electricity</button>
+                            <button class="btn-filter" data-filter="other">Other</button>
                         </div>
                     </div>
                     <div class="table-responsive">
@@ -664,7 +666,7 @@
                                 <div class="block-details">
                                     <h4>Phase 3: Prioritization Engine</h4>
                                     <p>Applies adaptive scoring using a multi-factor equation:
-                                        <code>Score = (C_base * W_class) + (S_user * W_sev) + (P_zone * W_zone) + E_mod</code>
+                                        <code>Urgency = clamp(Base + (S_user * 8) + E_mod + NLP_boost, 15, 98)</code>
                                     </p>
                                 </div>
                             </div>
@@ -754,7 +756,9 @@
                             <button class="btn-filter-admin" data-filter="critical">Critical</button>
                             <button class="btn-filter-admin" data-filter="public-works">Public Works</button>
                             <button class="btn-filter-admin" data-filter="sanitation">Sanitation</button>
+                            <button class="btn-filter-admin" data-filter="water-supply">Water Supply</button>
                             <button class="btn-filter-admin" data-filter="electricity">Electricity</button>
+                            <button class="btn-filter-admin" data-filter="other">Other</button>
                         </div>
                     </div>
                     <div class="table-responsive">

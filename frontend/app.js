@@ -130,7 +130,7 @@ function subscribeToTicketUpdates() {
             tickets.unshift(t);
             addNewMarker(t);
             updateDashboardMetrics();
-            renderTicketsTable('all');
+            renderTicketsTable(currentTicketsFilter);
             if (typeof renderAdminPanelTable === 'function') renderAdminPanelTable();
             updateCharts();
             writeLog(`[REALTIME] New ticket received: ${t.id} (${t.category})`, 'success');
@@ -142,7 +142,7 @@ function subscribeToTicketUpdates() {
                 tickets[idx].status = (row.status || 'PENDING').toLowerCase();
                 updateMarkerStatus(tickets[idx].id, tickets[idx].status, tickets[idx].urgency);
                 updateDashboardMetrics();
-                renderTicketsTable('all');
+                renderTicketsTable(currentTicketsFilter);
                 if (typeof renderAdminPanelTable === 'function') renderAdminPanelTable();
                 updateCharts();
                 writeLog(`[REALTIME] Ticket ${row.ticket_id} updated → ${row.status}`, 'system');
@@ -212,6 +212,7 @@ let nextReportCoords = { lat: 12.9716, lng: 77.5946 };
 
 // UI Active Navigation State
 let activeTab = "citizen";
+let currentTicketsFilter = "all";
 let currentAdminFilter = "all";
 
 // Active selection for new reports
@@ -464,8 +465,34 @@ function initCitizenPortal() {
 
 
 
+    // Sample Preset Cards
+    sampleCards.forEach(card => {
+        card.addEventListener("click", () => {
+            const issueType = card.getAttribute("data-issue");
+            const imgEl = card.querySelector("img");
+            const labelEl = card.querySelector("span");
+
+            lastMlSource = null;
+            lastMlConfidence = null;
+            customImageFile = null;
+            customImageData = null;
+            selectedIssueType = issueType;
+
+            if (imgEl) selectedImgPreview.src = imgEl.getAttribute("src");
+            document.getElementById("issue-description").value = "";
+            document.getElementById("issue-severity-slider").value = 3;
+            updateFormCoordinates();
+
+            screenHome.classList.remove("active");
+            screenDetails.classList.add("active");
+
+            writeLog(`[INGESTION] Sample grievance selected: ${labelEl ? labelEl.textContent : issueType}`, "info");
+        });
+    });
+
     // Custom Upload Trigger
     customUploadBtn.addEventListener("click", () => {
+        customFileInput.value = "";
         customFileInput.click();
     });
 
@@ -587,13 +614,16 @@ function initCitizenPortal() {
         // For custom uploads, call the real ML classification backend
         if (selectedIssueType === "custom" && customImageFile) {
             writeLog("[ML] Sending image to real classification backend (YOLO → CLIP → Gemini)...", "system");
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 25000);
             try {
                 const formData = new FormData();
                 formData.append("file", customImageFile);
 
                 const response = await fetch(CLASSIFY_API_URL, {
                     method: "POST",
-                    body: formData
+                    body: formData,
+                    signal: controller.signal
                 });
 
                 if (!response.ok) {
@@ -645,10 +675,13 @@ function initCitizenPortal() {
                 writeLog(`[ML] Real classification: ${result.category} (${(result.confidence * 100).toFixed(1)}%) via ${result.source.toUpperCase()}`, "success");
 
             } catch (err) {
-                // Backend unreachable — fall back to simulated keyword logic silently
+                // Backend unreachable or timed out — fall back to simulated keyword logic silently
+                const reason = err.name === "AbortError" ? "request timed out after 25s" : err.message;
                 console.warn("[ML] Classification backend unreachable, falling back to simulation.", err);
-                writeLog(`[ML] Backend unreachable (${err.message}). Falling back to simulated classification.`, "warn");
+                writeLog(`[ML] Backend unreachable (${reason}). Falling back to simulated classification.`, "warn");
                 selectedIssueType = "custom"; // keep as custom so the else block handles it
+            } finally {
+                clearTimeout(timeoutId);
             }
         }
 
@@ -660,6 +693,8 @@ function initCitizenPortal() {
     btnResetSimulator.addEventListener("click", () => {
         document.getElementById("screen-success").classList.remove("active");
         screenHome.classList.add("active");
+        customFileInput.value = "";
+        customImageFile = null;
         lastMlSource = null;
         lastMlConfidence = null;
         writeLog("[SYSTEM] Simulator reset. Ready for next submission.", "system");
@@ -792,21 +827,25 @@ function runAIPipeline(imgSrc, desc, userSeverity) {
     let environmentMod = 0;
 
     // Weather increases urgency of road/light safety risks
-    // Weather increases urgency of road/light safety risks
     const predCatLower = predictedCategory.toLowerCase();
-    if (weatherVal === "Rain") {
+    if (weatherVal.includes("Rain")) {
         if (predCatLower.includes("pothole") || predCatLower.includes("crack") || predCatLower.includes("leak") || predCatLower.includes("flood") || predCatLower.includes("waterlogging") || predCatLower.includes("drain") || predCatLower.includes("manhole") || predCatLower.includes("sewage")) {
             environmentMod += 12;
         }
-    } else if (weatherVal === "Night") {
+    } else if (weatherVal.includes("Night")) {
         if (predCatLower.includes("streetlight") || predCatLower.includes("pothole") || predCatLower.includes("manhole") || predCatLower.includes("waterlogging") || predCatLower.includes("flood")) {
             environmentMod += 16;
         }
-    } else if (weatherVal === "Dense Fog") {
+    } else if (weatherVal.includes("Fog")) {
         environmentMod += 10;
     }
 
-    let finalUrgency = Math.min(98, Math.max(15, baseUrgency + severityMod + environmentMod));
+    // NLP high-priority safety keyword boost (+8)
+    const descLower = desc.toLowerCase();
+    const hasThreatToken = ["danger", "accident", "hospital", "school", "risk"].some(kw => descLower.includes(kw));
+    const nlpMod = hasThreatToken ? 8 : 0;
+
+    let finalUrgency = Math.min(98, Math.max(15, baseUrgency + severityMod + environmentMod + nlpMod));
 
     // Pipeline speed (simulated with standard baseline + noise adjustments)
     let baseCnnLat = 120;
@@ -814,7 +853,7 @@ function runAIPipeline(imgSrc, desc, userSeverity) {
     if (qualityVal === "Low (480p)") baseCnnLat = 135;
     if (qualityVal === "Blurry/Occluded") baseCnnLat = 165; // Pre-processing filter active
 
-    if (weatherVal === "Rain" || weatherVal === "Dense Fog") baseCnnLat += 20; // Denoising filter latency
+    if (weatherVal.includes("Rain") || weatherVal.includes("Fog")) baseCnnLat += 20; // Denoising filter latency
 
     let totalLatency = baseCnnLat + 42 + 20; // CNN + NLP + Route
 
@@ -842,9 +881,9 @@ function runAIPipeline(imgSrc, desc, userSeverity) {
             let confidenceBase = 96;
             if (qualityVal === "Low (480p)") confidenceBase -= 6;
             if (qualityVal === "Blurry/Occluded") confidenceBase -= 18;
-            if (weatherVal === "Rain") confidenceBase -= 4;
-            if (weatherVal === "Night") confidenceBase -= 6;
-            if (weatherVal === "Dense Fog") confidenceBase -= 12;
+            if (weatherVal.includes("Rain")) confidenceBase -= 4;
+            if (weatherVal.includes("Night")) confidenceBase -= 6;
+            if (weatherVal.includes("Fog")) confidenceBase -= 12;
             if (occlusionVal === "Partial") confidenceBase -= 8;
             if (occlusionVal === "Heavy") confidenceBase -= 22;
             confidence = Math.max(42, confidenceBase + Math.floor(Math.random() * 3));
@@ -861,14 +900,11 @@ function runAIPipeline(imgSrc, desc, userSeverity) {
 
         // NLP sentiment logs
         writeLog(`[NLP] Tokenized description: "${desc || "No description provided by citizen"}"`, "model");
-        let threatTokens = [];
-        const text = desc.toLowerCase();
-        if (text.includes("danger") || text.includes("accident") || text.includes("hospital") || text.includes("school") || text.includes("risk")) {
-            threatTokens.push("safety_hazard");
-            writeLog(`[NLP] Identified high-priority token weight multiplier (+8)`, "warn");
+        if (hasThreatToken) {
+            writeLog(`[NLP] Identified high-priority safety keyword boost (+8)`, "warn");
         }
 
-        writeLog(`[DECISION] Formula: Urgency = (Base: ${baseUrgency}) + (UserSev: ${severityMod}) + (EnvFactor: ${environmentMod})`, "model");
+        writeLog(`[DECISION] Formula: Urgency = (Base: ${baseUrgency}) + (UserSev: ${severityMod}) + (EnvFactor: ${environmentMod}) + (NLP: ${nlpMod})`, "model");
         writeLog(`[DECISION] Computed Urgency Index: ${finalUrgency}/100 (Severity Code: Priority_${finalUrgency > 80 ? "CRITICAL" : finalUrgency > 50 ? "HIGH" : "STANDARD"})`, "model");
     }, 1800);
 
@@ -912,7 +948,7 @@ function runAIPipeline(imgSrc, desc, userSeverity) {
 
         // Update UI components
         updateDashboardMetrics();
-        renderTicketsTable("all");
+        renderTicketsTable(currentTicketsFilter);
         if (typeof renderAdminPanelTable === "function") {
             renderAdminPanelTable();
         }
@@ -940,10 +976,15 @@ function runAIPipeline(imgSrc, desc, userSeverity) {
         document.getElementById("success-department").textContent = department;
         document.getElementById("success-status").textContent = "Pending";
 
+        const timelineUrgency = document.getElementById("success-timeline-urgency");
+        if (timelineUrgency) timelineUrgency.textContent = `Urgency verified at ${finalUrgency}/100`;
+        const timelineRouting = document.getElementById("success-timeline-routing");
+        if (timelineRouting) timelineRouting.textContent = `Routed to ${department} (Pending)`;
+
         // Telemetry speeds
         const sourceLabel = lastMlSource ? lastMlSource.toUpperCase() : "CNN";
         document.getElementById("telemetry-speed").textContent = `${totalLatency}ms`;
-        document.getElementById("telemetry-path").textContent = `${sourceLabel} -> NLP -> BBMP_${department.split(' ')[0]}`;
+        document.getElementById("telemetry-path").textContent = `${sourceLabel} -> NLP -> ${department}`;
 
         // Navigate to success screen
         document.getElementById("screen-scanning").classList.remove("active");
@@ -1031,6 +1072,7 @@ function initAdminConsole() {
             btn.classList.add("active");
 
             const filterValue = btn.getAttribute("data-filter");
+            currentTicketsFilter = filterValue;
             renderTicketsTable(filterValue);
             writeLog(`[ADMIN] Filtered ticket feed: ${filterValue.toUpperCase()}`, "system");
         });
@@ -1132,21 +1174,29 @@ function updateDashboardMetrics() {
     document.getElementById("metric-resolved").textContent = resolved;
 }
 
-function renderTicketsTable(filter = "all") {
+// Shared filter helper for Tickets and Admin tables
+function applyTicketFilter(list, filter = "all") {
+    if (filter === "critical") return list.filter(t => t.urgency > 80);
+    if (filter === "public-works") return list.filter(t => t.department.includes("Public Works"));
+    if (filter === "sanitation") return list.filter(t => t.department.includes("Sanitation"));
+    if (filter === "water-supply") return list.filter(t => t.department.includes("Water Supply"));
+    if (filter === "electricity") return list.filter(t => t.department.includes("Electricity"));
+    if (filter === "other") {
+        return list.filter(t =>
+            !t.department.includes("Public Works") &&
+            !t.department.includes("Sanitation") &&
+            !t.department.includes("Water Supply") &&
+            !t.department.includes("Electricity")
+        );
+    }
+    return list;
+}
+
+function renderTicketsTable(filter = currentTicketsFilter) {
     const tbody = document.getElementById("tickets-table-body");
     tbody.innerHTML = "";
 
-    let filteredTickets = tickets;
-
-    if (filter === "critical") {
-        filteredTickets = tickets.filter(t => t.urgency > 80);
-    } else if (filter === "public-works") {
-        filteredTickets = tickets.filter(t => t.department.includes("Public Works"));
-    } else if (filter === "sanitation") {
-        filteredTickets = tickets.filter(t => t.department.includes("Sanitation"));
-    } else if (filter === "electricity") {
-        filteredTickets = tickets.filter(t => t.department.includes("Electricity"));
-    }
+    const filteredTickets = applyTicketFilter(tickets, filter);
 
     if (filteredTickets.length === 0) {
         tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:var(--text-secondary); padding: 30px;">No tickets found matching this filter.</td></tr>`;
@@ -1240,7 +1290,8 @@ function updateCharts() {
         "Public Works": 0,
         "Sanitation": 0,
         "Electricity": 0,
-        "Water Supply": 0
+        "Water Supply": 0,
+        "Other": 0
     };
 
     tickets.forEach(t => {
@@ -1248,13 +1299,15 @@ function updateCharts() {
         else if (t.department.includes("Sanitation")) deptCounts["Sanitation"]++;
         else if (t.department.includes("Electricity")) deptCounts["Electricity"]++;
         else if (t.department.includes("Water Supply")) deptCounts["Water Supply"]++;
+        else deptCounts["Other"]++;
     });
 
     const deptData = [
         deptCounts["Public Works"],
         deptCounts["Sanitation"],
         deptCounts["Electricity"],
-        deptCounts["Water Supply"]
+        deptCounts["Water Supply"],
+        deptCounts["Other"]
     ];
 
     if (deptChartInstance) {
@@ -1265,14 +1318,15 @@ function updateCharts() {
         deptChartInstance = new Chart(ctx, {
             type: 'doughnut',
             data: {
-                labels: ['Public Works', 'Sanitation', 'Electricity', 'Water Supply'],
+                labels: ['Public Works', 'Sanitation', 'Electricity', 'Water Supply', 'Other Depts'],
                 datasets: [{
                     data: deptData,
                     backgroundColor: [
                         '#7f00ff', // Purple
                         '#ff9f43', // Orange
                         '#00f2fe', // Cyan
-                        '#1e90ff'  // Blue
+                        '#1e90ff', // Blue
+                        '#2ed573'  // Emerald
                     ],
                     borderWidth: 1,
                     borderColor: 'rgba(255,255,255,0.08)'
@@ -1387,7 +1441,7 @@ function initModal() {
 
             // Updates
             updateDashboardMetrics();
-            renderTicketsTable("all");
+            renderTicketsTable(currentTicketsFilter);
             if (typeof renderAdminPanelTable === "function") {
                 renderAdminPanelTable();
             }
@@ -1413,7 +1467,7 @@ function initModal() {
 
             // Updates
             updateDashboardMetrics();
-            renderTicketsTable("all");
+            renderTicketsTable(currentTicketsFilter);
             if (typeof renderAdminPanelTable === "function") {
                 renderAdminPanelTable();
             }
@@ -1556,17 +1610,10 @@ function renderAdminPanelTable() {
 
     tbody.innerHTML = "";
 
-    let filteredTickets = tickets.filter(t => t.status !== 'resolved');
-
-    if (currentAdminFilter === "critical") {
-        filteredTickets = filteredTickets.filter(t => t.urgency > 80);
-    } else if (currentAdminFilter === "public-works") {
-        filteredTickets = filteredTickets.filter(t => t.department.includes("Public Works"));
-    } else if (currentAdminFilter === "sanitation") {
-        filteredTickets = filteredTickets.filter(t => t.department.includes("Sanitation"));
-    } else if (currentAdminFilter === "electricity") {
-        filteredTickets = filteredTickets.filter(t => t.department.includes("Electricity"));
-    }
+    const filteredTickets = applyTicketFilter(
+        tickets.filter(t => t.status !== 'resolved'),
+        currentAdminFilter
+    );
 
     if (filteredTickets.length === 0) {
         tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:var(--text-secondary); padding: 30px;">No tickets found matching this filter.</td></tr>`;
@@ -1632,6 +1679,6 @@ window.resolveTicketAdmin = async function(id) {
 
     // 5. Re-render Tickets (ticket stays, status badge shows resolved)
     updateDashboardMetrics();
-    renderTicketsTable('all');
+    renderTicketsTable(currentTicketsFilter);
     updateCharts();
 };

@@ -1,4 +1,6 @@
 node_modules/
+.venv/
+/weights/
 .vercel/
 .env
 .DS_Store

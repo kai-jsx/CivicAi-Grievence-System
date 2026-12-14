@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from fastapi import FastAPI, File, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from PIL import Image
@@ -86,11 +87,16 @@ async def load_models():
     print("  CivicAI ML Classification Server — Loading Models...")
     print("=" * 60)
 
-    # 1. Load YOLO pothole detection model (public, non-gated)
+    # 1. Load YOLO pothole detection model (local bundled weights first, then Hugging Face)
     try:
         from ultralytics import YOLO
-        print("[YOLO] Loading Pothole-Finetuned-YOLOv8 from Hugging Face ...")
-        yolo_model = YOLO("https://huggingface.co/Harisanth/Pothole-Finetuned-YOLOv8/resolve/main/best.pt")
+        local_weights = os.path.join(os.path.dirname(os.path.abspath(__file__)), "weights", "best.pt")
+        if os.path.exists(local_weights):
+            print(f"[YOLO] Loading local weights from {local_weights} ...")
+            yolo_model = YOLO(local_weights)
+        else:
+            print("[YOLO] Loading Pothole-Finetuned-YOLOv8 from Hugging Face ...")
+            yolo_model = YOLO("https://huggingface.co/Harisanth/Pothole-Finetuned-YOLOv8/resolve/main/best.pt")
         print("[YOLO] ✓ Model loaded successfully.")
     except Exception as e:
         print(f"[YOLO] ✗ Failed to load: {e}")
@@ -302,12 +308,12 @@ async def classify_image(file: UploadFile = File(...)):
 
         # Step 1: YOLO
         print("\n--- Step 1: YOLO Pothole Detection ---")
-        yolo_result = run_yolo(image)
+        yolo_result = await run_in_threadpool(run_yolo, image)
         if (yolo_result is not None):
             # YOLO is only trained on potholes and can easily misclassify open manholes, drains, or sewage.
             # We run Gemini to verify it isn't one of these visually similar categories before finalizing.
             print("[YOLO Validation] Running Gemini Flash to verify it is indeed a pothole and not an open manhole, sewage, or drain...")
-            validation_result = run_gemini(image)
+            validation_result = await run_in_threadpool(run_gemini, image)
             if validation_result.get("isValid", False):
                 gemini_category = validation_result.get("category", "Pothole")
                 if gemini_category != "Pothole":
@@ -319,14 +325,14 @@ async def classify_image(file: UploadFile = File(...)):
 
         # Step 2: CLIP
         print("\n--- Step 2: CLIP Zero-Shot Classification ---")
-        clip_result = run_clip(image)
+        clip_result = await run_in_threadpool(run_clip, image)
         if clip_result is not None:
             print(f"[RESULT] CLIP classified: {clip_result}")
             return JSONResponse(content=clip_result)
 
         # Step 3: Gemini Flash Fallback
         print("\n--- Step 3: Gemini Flash Fallback ---")
-        gemini_result = run_gemini(image)
+        gemini_result = await run_in_threadpool(run_gemini, image)
         print(f"[RESULT] Gemini result: {gemini_result}")
         return JSONResponse(content=gemini_result)
 
